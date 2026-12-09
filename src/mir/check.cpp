@@ -389,17 +389,19 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
     // TODO: Remove this? The path is useful, but the cloned states are really expensive
     // - Option: Keep the paths, but only ever use the pre-set entry state?
     ::std::vector<ToVisit> to_visit_blocks;
+    ::std::vector<::std::vector<size_t>> pending_by_block(fcn.blocks.size());
 
     // TODO: Check that all used locals are also set (anywhere at all)
 
     auto add_to_visit = [&](unsigned int idx, ::std::vector<unsigned int> src_path, ValStates& vs, bool can_move) {
-        for(const auto& b : to_visit_blocks)
-            if( b.bb == idx && b.state == vs)
+        for(size_t pos : pending_by_block.at(idx))
+            if( to_visit_blocks[pos].state == vs)
                 return ;
         if( block_start_states.at(idx) == vs )
             return ;
         src_path.push_back(idx);
         // TODO: Update the target block, and only visit if we've induced a change
+        pending_by_block.at(idx).push_back(to_visit_blocks.size());
         to_visit_blocks.push_back( ToVisit { idx, mv$(src_path), (can_move ? mv$(vs) : ValStates(vs)) } );
         };
     auto add_to_visit_move = [&](unsigned int idx, ::std::vector<unsigned int> src_path, ValStates vs) {
@@ -414,6 +416,9 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
         auto block = to_visit_blocks.back().bb;
         auto path = mv$(to_visit_blocks.back().path);
         auto val_state = mv$( to_visit_blocks.back().state );
+        assert(!pending_by_block.at(block).empty());
+        assert(pending_by_block.at(block).back() == to_visit_blocks.size() - 1);
+        pending_by_block.at(block).pop_back();
         to_visit_blocks.pop_back();
         assert(block < fcn.blocks.size());
 
