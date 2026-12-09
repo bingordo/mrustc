@@ -1,0 +1,52 @@
+name: Publish bootstrap toolchain
+on:
+  push:
+    branches: [compiler-bootstrap]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      RUSTC_VERSION: '1.90.0'
+      MRUSTC_TARGET_VER: '1.90'
+      OUTDIR_SUF: '-1.90.0'
+      PARLEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev pkg-config cmake curl libssl-dev
+      - name: Build toolchain
+        run: |
+          make -j2
+          make RUSTCSRC
+          make -f minicargo.mk LIBS
+      - name: Validate and package
+        run: |
+          set -eu
+          test -x bin/mrustc
+          test -x bin/minicargo
+          test -f output-1.90.0/libcore.rlib
+          test -f output-1.90.0/libproc_macro.rlib
+          printf 'fn main() { println!("bootstrap smoke"); }\n' > smoke.rs
+          bin/mrustc --edition 2021 -L output-1.90.0 smoke.rs -o smoke
+          ./smoke
+          printf '%s\n' "$GITHUB_SHA" > bootstrap-revision
+          tar -czf mrustc-linux-x64-rust190.tar.gz bin output-1.90.0 bootstrap-revision
+          sha256sum mrustc-linux-x64-rust190.tar.gz > mrustc-linux-x64-rust190.tar.gz.sha256
+      - name: Publish immutable revision release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="bootstrap-$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Revision release already exists"
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes "Linux x86-64 mrustc and matching Rust 1.90 libraries" --prerelease mrustc-linux-x64-rust190.tar.gz mrustc-linux-x64-rust190.tar.gz.sha256
+          fi
