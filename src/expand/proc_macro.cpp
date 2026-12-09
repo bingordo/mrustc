@@ -242,6 +242,16 @@ struct ProcMacroInv:
     /// Span indexes that have been sent
     ::std::unordered_set<size_t>  sent_spans;
     size_t  next_span_index = 2;
+public:
+    ::std::unordered_map<size_t, Ident::Hygiene> token_hygiene;
+    Ident::Hygiene returned_hygiene;
+    void send_hygiene(const Ident::Hygiene& h) {
+        const size_t idx = next_span_index++;
+        token_hygiene.emplace(idx, h);
+        send_span_def(idx, m_parent_span);
+        send_u8(static_cast<uint8_t>(TokenClass::SpanRef));
+        send_v128u(idx);
+    }
 
     struct Handles
     {
@@ -300,6 +310,7 @@ public:
         }
     }
     void send_ident(const Ident& val) {
+        send_hygiene(val.hygiene);
         send_ident(val.name.c_str());
     }
     void send_lifetime(const char* val) {
@@ -505,8 +516,8 @@ namespace {
             case TOK_INTERPOLATED_VIS:
                 TODO(sp, "TOK_INTERPOLATED_...");
             // Value tokens
-            case TOK_IDENT:     m_pmi.send_ident(tok.ident().name.c_str());   break;  // TODO: Raw idents
-            case TOK_LIFETIME:  m_pmi.send_lifetime(tok.ident().name.c_str());  break;  // TODO: Hygine?
+            case TOK_IDENT:     m_pmi.send_ident(tok.ident());   break;  // TODO: Raw idents
+            case TOK_LIFETIME:  m_pmi.send_hygiene(tok.ident().hygiene); m_pmi.send_lifetime(tok.ident().name.c_str());  break;  // TODO: Hygine?
             case TOK_INTEGER:
                 if( tok.datatype() == CORETYPE_CHAR ) {
                     m_pmi.send_char(tok.intval().truncate_u64());
@@ -963,6 +974,7 @@ namespace {
         void visit_path(const AST::Path& path, bool is_expr=false)
         {
             const ::std::vector<AST::PathNode>*  nodes = nullptr;
+            const Ident::Hygiene* path_hygiene = nullptr;
             TU_MATCH_HDRA( (path.m_class), {)
             TU_ARMA(Invalid, pe) {
                 BUG(sp, "Invalid path");
@@ -971,7 +983,7 @@ namespace {
                 m_pmi.send_ident(pe.name.c_str());
                 }
             TU_ARMA(Relative, pe) {
-                // TODO: Send hygiene information
+                path_hygiene = &pe.hygiene;
                 nodes = &pe.nodes;
                 }
             TU_ARMA(Self, pe) {
@@ -1026,6 +1038,8 @@ namespace {
             {
                 if(!first)
                     m_pmi.send_symbol("::");
+                if(first && path_hygiene)
+                    m_pmi.send_hygiene(*path_hygiene);
                 first = false;
                 visit_path_node(e, is_expr);
             }
@@ -1710,6 +1724,8 @@ namespace {
 ::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, const TokenTree& tt)
 {
     return ProcMacro_Invoke(sp, crate, mac_path, nullptr, [&](Visitor& v){
+        v.m_pmi.token_hygiene.emplace(1, tt.hygiene());
+        v.m_pmi.token_hygiene.emplace(0, Ident::Hygiene::new_scope_chained(tt.hygiene()));
         v.visit_tokentree(tt);
         });
 }
@@ -2058,8 +2074,12 @@ Token ProcMacroInv::realGetToken_() {
     {
     case TokenClass::EndOfStream:
         TODO(this->m_parent_span, "EndOfStream");
-    case TokenClass::SpanRef:
-        TODO(this->m_parent_span, "SpanDef");
+    case TokenClass::SpanRef: {
+        const auto idx = recv_v128u();
+        auto it = token_hygiene.find(idx);
+        returned_hygiene = it == token_hygiene.end() ? Ident::Hygiene() : it->second;
+        return realGetToken_();
+        }
     case TokenClass::SpanDef:
         TODO(this->m_parent_span, "SpanDef");
         break;
@@ -2082,13 +2102,13 @@ Token ProcMacroInv::realGetToken_() {
         if( t != TOK_NULL )
             return t;
         if(val[0] == 'r' && val[1] == '#' ) {
-            return Token(TOK_IDENT, RcString::new_interned(val.c_str() + 2));
+            return Token(TOK_IDENT, Ident(returned_hygiene, RcString::new_interned(val.c_str() + 2)));
         }
-        return Token(TOK_IDENT, RcString::new_interned(val));
+        return Token(TOK_IDENT, Ident(returned_hygiene, RcString::new_interned(val)));
         }
     case TokenClass::Lifetime: {
         auto val = this->recv_bytes();
-        return Token(TOK_LIFETIME, RcString::new_interned(val));
+        return Token(TOK_LIFETIME, Ident(returned_hygiene, RcString::new_interned(val)));
         }
     case TokenClass::String: {
         auto val = this->recv_bytes();
@@ -2162,6 +2182,6 @@ Token ProcMacroInv::realGetToken_() {
     throw "";
 }
 Ident::Hygiene ProcMacroInv::realGetHygiene() const {
-    return Ident::Hygiene();
+    return returned_hygiene;
 }
 

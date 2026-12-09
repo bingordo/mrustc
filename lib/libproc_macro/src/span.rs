@@ -26,6 +26,7 @@ impl Span
     pub(crate) fn freeze_definitions() {
         unsafe { SPANS_COMPLETE = true; }
     }
+    pub(crate) fn raw(self) -> usize { self.0 }
     pub(crate) fn from_raw(idx: usize) -> Self {
         Span(idx)
     }

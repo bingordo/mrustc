@@ -11,12 +11,13 @@ pub fn recv_token_stream<R: ::std::io::Read>(reader: R) -> TokenStream
 
     fn get_subtree<R: ::std::io::Read>(s: &mut Reader<R>, end: &'static str) -> TokenStream {
         let mut toks: Vec<TokenTree> = Vec::new();
+        let mut span = Span::call_site();
         while let Some(t) = s.read_ent()
         {
-            let tt = match t
+            let mut tt: TokenTree = match t
                 {
-                Token::SpanRef(_idx) => {
-                    // Ignore - for now
+                Token::SpanRef(idx) => {
+                    span = Span::from_raw(idx);
                     continue
                     },
                 Token::SpanDef(sd) => {
@@ -80,7 +81,9 @@ pub fn recv_token_stream<R: ::std::io::Read>(reader: R) -> TokenStream
                     val: crate::token_tree::LiteralValue::Float(val, ty),
                     }.into(),
                 };
+            tt.set_span(span);
             toks.push(tt);
+            span = Span::call_site();
         }
         panic!("Unexpected EOF")
     }
@@ -100,6 +103,7 @@ pub fn send_token_stream<T: ::std::io::Write>(out_stream: T, ts: TokenStream)
         let mut it = ts.inner.into_iter();
         while let Some(t) = it.next()
         {
+            s.write_ent(Token::SpanRef(t.span().raw()));
             match t
             {
             TokenTree::Group(sg) => {
@@ -125,7 +129,10 @@ pub fn send_token_stream<T: ::std::io::Write>(out_stream: T, ts: TokenStream)
                     // Get next, must be ident, push lifetime
                     let v = match it.next()
                         {
-                        Some(TokenTree::Ident(Ident { val: v, .. })) => v,
+                        Some(TokenTree::Ident(Ident { val: v, span, .. })) => {
+                            s.write_ent(Token::SpanRef(span.raw()));
+                            v
+                        },
                         _ => panic!("Punct('\\'') not floowed by an ident"),
                         };
                     s.write_ent(Token::Lifetime(v));

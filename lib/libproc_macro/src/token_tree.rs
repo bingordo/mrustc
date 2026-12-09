@@ -35,7 +35,12 @@ impl TokenTree
         }
     }
     pub fn set_span(&mut self, span: Span) {
-        let _ = span;
+        match self {
+            TokenTree::Group(t) => t.set_span(span),
+            TokenTree::Ident(t) => t.set_span(span),
+            TokenTree::Punct(t) => t.set_span(span),
+            TokenTree::Literal(t) => t.set_span(span),
+        }
     }
 }
 impl From<Group> for TokenTree {
@@ -107,7 +112,7 @@ impl Group {
         self.span
     }
     pub fn set_span(&mut self, span: Span) {
-        let _ = span;
+        self.span = span;
     }
     pub fn span_open(&self) -> Span {
         self.span
