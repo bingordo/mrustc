@@ -366,9 +366,16 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
             bool rv = false;
             assert( a.size() == b.size() );
             // TODO: This is a really hot bit of code (according to valgrind), need to find a way of cooling it
-            for(unsigned int i = 0; i < a.size(); i++)
+            for(size_t i = 0; i < a.v.size(); i++)
             {
-                rv |= merge_state(a[i].get(), b[i].get());
+                const uint8_t x = a.v[i], y = b.v[i];
+                if(x == y) continue;
+                const unsigned diff = x ^ y;
+                const unsigned lanes = (diff | (diff >> 1)) & 0x55;
+                const uint8_t merged = (x & ~(lanes * 3)) | lanes;
+                rv |= merged != x;
+                a.v[i] = merged;
+                b.v[i] = merged;
             }
             return rv;
         }
