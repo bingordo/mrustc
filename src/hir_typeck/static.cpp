@@ -2011,11 +2011,12 @@ bool StaticTraitResolve::expand_associated_types__UfcsKnown(const Span& sp, ::HI
             auto cb_placeholders_trait = MonomorphStatePtr(&pe_inner.type, &pe_inner.trait.m_params, &pe_inner.params);
             for(const auto& bound : assoc_ty.m_trait_bounds)
             {
-                // If the bound is for Self and the outer trait
+                // If the bound is for Self and the outer trait (or declares the
+                // associated type on a supertrait, e.g. DoubleEndedIterator<Item = T>)
                 // - TODO: Parameters?
-                if( bound.m_path == e2.trait ) {
+                {
                     auto it = bound.m_type_bounds.find( e2.item );
-                    if( it != bound.m_type_bounds.end() ) {
+                    if( it != bound.m_type_bounds.end() && (bound.m_path == e2.trait || it->second.source_trait == e2.trait) ) {
                         DEBUG("Found inner bound: " << it->second.type);
                         if( monomorphise_type_needed(it->second.type) ) {
                             input = cb_placeholders_trait.monomorph_type(sp, it->second.type);
