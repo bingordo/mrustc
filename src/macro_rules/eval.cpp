@@ -1133,6 +1133,12 @@ namespace
                 if( allow_or && lex.consume_if(TOK_PIPE) )
                     continue;
                 return true;
+            case TOK_DASH:
+                lex.consume();
+                if( lex.next() != TOK_INTEGER && lex.next() != TOK_FLOAT )
+                    return false;
+                lex.consume();
+                break;
             case TOK_BYTESTRING:
             case TOK_STRING:
             case TOK_INTEGER:
@@ -1155,6 +1161,12 @@ namespace
                 case TOK_DOUBLE_COLON:
                 case TOK_INTERPOLATED_PATH:
                     consume_path(lex);
+                    break;
+                case TOK_DASH:
+                    lex.consume();
+                    if( lex.next() != TOK_INTEGER && lex.next() != TOK_FLOAT )
+                        return false;
+                    lex.consume();
                     break;
                 case TOK_STRING:
                 case TOK_INTEGER:
