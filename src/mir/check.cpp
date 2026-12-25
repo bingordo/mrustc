@@ -366,58 +366,84 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
             bool rv = false;
             assert( a.size() == b.size() );
             // TODO: This is a really hot bit of code (according to valgrind), need to find a way of cooling it
-            for(unsigned int i = 0; i < a.size(); i++)
+            for(size_t i = 0; i < a.v.size(); i++)
             {
-                rv |= merge_state(a[i].get(), b[i].get());
+                const uint8_t x = a.v[i], y = b.v[i];
+                if(x == y) continue;
+                const unsigned diff = x ^ y;
+                const unsigned lanes = (diff | (diff >> 1)) & 0x55;
+                const uint8_t merged = (x & ~(lanes * 3)) | lanes;
+                rv |= merged != x;
+                a.v[i] = merged;
+                b.v[i] = merged;
             }
             return rv;
         }
     };
     ::std::vector< ValStates>   block_start_states( fcn.blocks.size() );
+    // Store shared path prefixes by index; reconstruct only for debug output.
+    struct PathNode { size_t parent; unsigned int bb; };
+    const size_t no_path = static_cast<size_t>(-1);
+    ::std::vector<PathNode> paths;
+    auto format_path = [&](size_t path) {
+        ::std::vector<unsigned int> result;
+        while(path != no_path) {
+            result.push_back(paths.at(path).bb);
+            path = paths.at(path).parent;
+        }
+        ::std::reverse(result.begin(), result.end());
+        return result;
+    };
     struct ToVisit {
         unsigned int bb;
-        ::std::vector<unsigned int> path;
+        size_t path;
         ValStates   state;
     };
     // TODO: Remove this? The path is useful, but the cloned states are really expensive
     // - Option: Keep the paths, but only ever use the pre-set entry state?
     ::std::vector<ToVisit> to_visit_blocks;
+    ::std::vector<::std::vector<size_t>> pending_by_block(fcn.blocks.size());
 
     // TODO: Check that all used locals are also set (anywhere at all)
 
-    auto add_to_visit = [&](unsigned int idx, ::std::vector<unsigned int> src_path, ValStates& vs, bool can_move) {
-        for(const auto& b : to_visit_blocks)
-            if( b.bb == idx && b.state == vs)
+    auto add_to_visit = [&](unsigned int idx, size_t src_path, ValStates& vs, bool can_move) {
+        for(size_t pos : pending_by_block.at(idx))
+            if( to_visit_blocks[pos].state == vs)
                 return ;
         if( block_start_states.at(idx) == vs )
             return ;
-        src_path.push_back(idx);
+        const size_t path = paths.size();
+        paths.push_back(PathNode{src_path, idx});
         // TODO: Update the target block, and only visit if we've induced a change
-        to_visit_blocks.push_back( ToVisit { idx, mv$(src_path), (can_move ? mv$(vs) : ValStates(vs)) } );
+        pending_by_block.at(idx).push_back(to_visit_blocks.size());
+        to_visit_blocks.push_back( ToVisit { idx, path, (can_move ? mv$(vs) : ValStates(vs)) } );
         };
-    auto add_to_visit_move = [&](unsigned int idx, ::std::vector<unsigned int> src_path, ValStates vs) {
-        add_to_visit(idx, mv$(src_path), vs, true);
+    auto add_to_visit_move = [&](unsigned int idx, size_t src_path, ValStates vs) {
+        add_to_visit(idx, src_path, vs, true);
         };
-    auto add_to_visit_copy = [&](unsigned int idx, ::std::vector<unsigned int> src_path, ValStates& vs) {
-        add_to_visit(idx, mv$(src_path), vs, false);
+    auto add_to_visit_copy = [&](unsigned int idx, size_t src_path, ValStates& vs) {
+        add_to_visit(idx, src_path, vs, false);
         };
-    add_to_visit_move( 0, {}, ValStates { state.m_args.size(), fcn.locals.size() } );
+    add_to_visit_move( 0, no_path, ValStates { state.m_args.size(), fcn.locals.size() } );
     while( to_visit_blocks.size() > 0 )
     {
         auto block = to_visit_blocks.back().bb;
-        auto path = mv$(to_visit_blocks.back().path);
+        auto path = to_visit_blocks.back().path;
         auto val_state = mv$( to_visit_blocks.back().state );
+        assert(!pending_by_block.at(block).empty());
+        assert(pending_by_block.at(block).back() == to_visit_blocks.size() - 1);
+        pending_by_block.at(block).pop_back();
         to_visit_blocks.pop_back();
         assert(block < fcn.blocks.size());
 
         // 1. Apply current state to `block_start_states` (merging if needed)
         // - If no change happened, skip.
         if( ! block_start_states.at(block).merge(block, val_state) ) {
-            DEBUG("BB" << block << " via [" << path << "] nochange " << FMT_CB(ss,val_state.fmt(ss);));
+            DEBUG("BB" << block << " via [" << format_path(path) << "] nochange " << FMT_CB(ss,val_state.fmt(ss);));
             continue ;
         }
         ASSERT_BUG(Span(), val_state.locals.size() == fcn.locals.size(), "");
-        DEBUG("BB" << block << " via [" << path << "] " << FMT_CB(ss,val_state.fmt(ss);));
+        DEBUG("BB" << block << " via [" << format_path(path) << "] " << FMT_CB(ss,val_state.fmt(ss);));
 
         // 2. Using the newly merged state, iterate statements checking the usage and updating state.
         const auto& bb = fcn.blocks[block];
@@ -591,7 +617,7 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
             }
         TU_ARMA(Goto, e) {
             // Push block with the new state
-            add_to_visit_move( e, mv$(path), mv$(val_state) );
+            add_to_visit_move( e, path, mv$(val_state) );
             }
         TU_ARMA(Panic, e) {
             // What should be done here?
@@ -600,7 +626,7 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
             // Push blocks
             val_state.ensure_valid( state, e.cond );
             add_to_visit_copy( e.bb_true , path, val_state );
-            add_to_visit_move( e.bb_false, mv$(path), mv$(val_state) );
+            add_to_visit_move( e.bb_false, path, mv$(val_state) );
             }
         TU_ARMA(Switch, e) {
             val_state.ensure_valid( state, e.val );
@@ -627,7 +653,7 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
 
             // TODO: If the function returns !, don't follow the ret_block
             val_state.mark_validity( state, e.ret_val, true );
-            add_to_visit_move(e.ret_block, mv$(path), mv$(val_state));
+            add_to_visit_move(e.ret_block, path, mv$(val_state));
             }
         }
     }
