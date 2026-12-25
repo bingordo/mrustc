@@ -234,6 +234,7 @@ struct ProcMacroInv:
     Span    m_this_span;
     const ::HIR::ProcMacro& m_proc_macro_desc;
     AST::Edition    m_edition;
+    Ident::Hygiene  m_call_hygiene;
     ::std::ofstream m_dump_file_out;
     ::std::ofstream m_dump_file_res;
 
@@ -266,7 +267,7 @@ struct ProcMacroInv:
     bool    m_eof_hit = false;
 
 public:
-    ProcMacroInv(const Span& sp, AST::Edition edition, const char* executable, const ::HIR::ProcMacro& proc_macro_desc);
+    ProcMacroInv(const Span& sp, AST::Edition edition, Ident::Hygiene call_hygiene, const char* executable, const ::HIR::ProcMacro& proc_macro_desc);
     ProcMacroInv(const ProcMacroInv&) = delete;
     ProcMacroInv(ProcMacroInv&&) = default;
     ProcMacroInv& operator=(const ProcMacroInv&) = delete;
@@ -411,7 +412,7 @@ private:
     U128 recv_v128u_u128();
 };
 
-ProcMacroInv ProcMacro_Invoke_int(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path)
+ProcMacroInv ProcMacro_Invoke_int(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, Ident::Hygiene call_hygiene)
 {
     TRACE_FUNCTION_F(mac_path);
     // 1. Locate macro in HIR list
@@ -450,7 +451,7 @@ ProcMacroInv ProcMacro_Invoke_int(const Span& sp, const ::AST::Crate& crate, con
     ::std::string   proc_macro_exe_name = ext_crate.m_filename;
 
     // 3. Create ProcMacroInv
-    auto rv = ProcMacroInv(sp, ext_crate.m_hir->m_edition, proc_macro_exe_name.c_str(), *pmp);
+    auto rv = ProcMacroInv(sp, ext_crate.m_hir->m_edition, mv$(call_hygiene), proc_macro_exe_name.c_str(), *pmp);
     rv.parse_state().crate = &crate;
 
     return rv;
@@ -1640,10 +1641,10 @@ namespace {
         }
     };
 }
-::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, const TokenTree* attr_input, std::function<void(Visitor& v)> cb)
+::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, const TokenTree* attr_input, Ident::Hygiene call_hygiene, std::function<void(Visitor& v)> cb)
 {
     // 1. Create ProcMacroInv instance
-    auto pmi = ProcMacro_Invoke_int(sp, crate, mac_path);
+    auto pmi = ProcMacro_Invoke_int(sp, crate, mac_path, mv$(call_hygiene));
     if( !pmi.check_good() )
         return ::std::unique_ptr<TokenStream>();
     if( attr_input ) {
@@ -1672,7 +1673,7 @@ namespace {
 // --- Derive inputs
 ::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, slice<const AST::Attribute> attrs, const AST::Visibility& vis, const RcString& item_name, const ::AST::Struct& i)
 {
-    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, [&](Visitor& v){
+    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, Ident::Hygiene(), [&](Visitor& v){
         DEBUG("derive on struct");
         v.visit_top_attrs(attrs);
         v.visit_struct(item_name, vis, i);
@@ -1680,7 +1681,7 @@ namespace {
 }
 ::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, slice<const AST::Attribute> attrs, const AST::Visibility& vis, const RcString& item_name, const ::AST::Enum& i)
 {
-    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, [&](Visitor& v){
+    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, Ident::Hygiene(), [&](Visitor& v){
         DEBUG("derive on enum");
         v.visit_top_attrs(attrs);
         v.visit_enum(item_name, vis, i);
@@ -1688,7 +1689,7 @@ namespace {
 }
 ::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, slice<const AST::Attribute> attrs, const AST::Visibility& vis, const RcString& item_name, const ::AST::Union& i)
 {
-    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, [&](Visitor& v){
+    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, Ident::Hygiene(), [&](Visitor& v){
         DEBUG("derive on union");
         v.visit_top_attrs(attrs);
         v.visit_union(item_name, vis, i);
@@ -1700,7 +1701,7 @@ namespace {
     slice<const AST::Attribute> attrs, const AST::Visibility& vis, const RcString& item_name, const ::AST::Item& i
     )
 {
-    return ProcMacro_Invoke(sp, crate, mac_path, &tt, [&](Visitor& v) {
+    return ProcMacro_Invoke(sp, crate, mac_path, &tt, Ident::Hygiene(), [&](Visitor& v) {
         v.emit_all_attrs = true;
         v.visit_top_attrs(attrs);
         v.visit_item(item_name, vis, i);
@@ -1709,17 +1710,18 @@ namespace {
 // -- function-like input
 ::std::unique_ptr<TokenStream> ProcMacro_Invoke(const Span& sp, const ::AST::Crate& crate, const ::std::vector<RcString>& mac_path, const TokenTree& tt)
 {
-    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, [&](Visitor& v){
+    return ProcMacro_Invoke(sp, crate, mac_path, nullptr, tt.hygiene(), [&](Visitor& v){
         v.visit_tokentree(tt);
         });
 }
 
-ProcMacroInv::ProcMacroInv(const Span& sp, AST::Edition edition, const char* executable, const ::HIR::ProcMacro& proc_macro_desc):
+ProcMacroInv::ProcMacroInv(const Span& sp, AST::Edition edition, Ident::Hygiene call_hygiene, const char* executable, const ::HIR::ProcMacro& proc_macro_desc):
     TokenStream(ParseState()),
     m_parent_span(sp),
     m_this_span( Span( m_parent_span, proc_macro_desc.path.crate_name(), proc_macro_desc.name ) ),
     m_proc_macro_desc(proc_macro_desc),
-    m_edition(edition)
+    m_edition(edition),
+    m_call_hygiene(mv$(call_hygiene))
 {
     if( getenv("MRUSTC_DUMP_PROCMACRO") && getenv("MRUSTC_DUMP_PROCMACRO")[0] )
     {
@@ -2082,21 +2084,21 @@ Token ProcMacroInv::realGetToken_() {
         if( t != TOK_NULL )
             return t;
         if(val[0] == 'r' && val[1] == '#' ) {
-            return Token(TOK_IDENT, RcString::new_interned(val.c_str() + 2));
+            return Token(TOK_IDENT, Ident(this->m_call_hygiene, RcString::new_interned(val.c_str() + 2)));
         }
-        return Token(TOK_IDENT, RcString::new_interned(val));
+        return Token(TOK_IDENT, Ident(this->m_call_hygiene, RcString::new_interned(val)));
         }
     case TokenClass::Lifetime: {
         auto val = this->recv_bytes();
-        return Token(TOK_LIFETIME, RcString::new_interned(val));
+        return Token(TOK_LIFETIME, Ident(this->m_call_hygiene, RcString::new_interned(val)));
         }
     case TokenClass::String: {
         auto val = this->recv_bytes();
-        return Token(TOK_STRING, mv$(val), this->get_hygiene());
+        return Token(TOK_STRING, mv$(val), this->m_call_hygiene);
         }
     case TokenClass::ByteString: {
         auto val = this->recv_bytes();
-        return Token(TOK_BYTESTRING, mv$(val), this->get_hygiene());
+        return Token(TOK_BYTESTRING, mv$(val), this->m_call_hygiene);
         }
     case TokenClass::CharLit: {
         auto val = this->recv_v128u();
@@ -2162,6 +2164,6 @@ Token ProcMacroInv::realGetToken_() {
     throw "";
 }
 Ident::Hygiene ProcMacroInv::realGetHygiene() const {
-    return Ident::Hygiene();
+    return this->m_call_hygiene;
 }
 
