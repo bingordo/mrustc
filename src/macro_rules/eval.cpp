@@ -558,7 +558,7 @@ InterpolatedFragment Macro_HandlePatternCap(TokenStream& lex, MacroPatEnt::Type 
     case MacroPatEnt::PAT_BLOCK:
         return InterpolatedFragment( InterpolatedFragment::BLOCK, Parse_ExprBlockNode(lex).release() );
     case MacroPatEnt::PAT_META:
-        return InterpolatedFragment( Parse_MetaItem(lex) );
+        return InterpolatedFragment( Parse_MetaItem(lex, /*in_macro_frag=*/true) );
     case MacroPatEnt::PAT_ITEM: {
         assert( lex.parse_state().module );
         const auto& cur_mod = *lex.parse_state().module;

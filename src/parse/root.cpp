@@ -46,7 +46,7 @@ Spanned<T> get_spanned(TokenStream& lex, ::std::function<T()> f) {
 
 AST::AttributeList Parse_ItemAttrs(TokenStream& lex);
 void Parse_ParentAttrs(TokenStream& lex, AST::AttributeList& out);
-AST::Attribute  Parse_MetaItem(TokenStream& lex);
+AST::Attribute  Parse_MetaItem(TokenStream& lex, bool in_macro_frag);
 void Parse_ModRoot(TokenStream& lex, AST::Module& mod, AST::AttributeList& mod_attrs);
 bool Parse_MacroInvocation_Opt(TokenStream& lex,  AST::MacroInvocation& out_inv);
 
@@ -1141,7 +1141,7 @@ namespace {
     }
 }
 /// Parse a meta-item declaration (either #![ or #[)
-AST::Attribute Parse_MetaItem(TokenStream& lex)
+AST::Attribute Parse_MetaItem(TokenStream& lex, bool in_macro_frag)
 {
     TRACE_FUNCTION;
     Token tok;
@@ -1178,14 +1178,71 @@ AST::Attribute Parse_MetaItem(TokenStream& lex)
     case TOK_EQUAL: {
         std::vector<TokenTree>  tt;
         tt.push_back(std::move(tok));
-        // - Square close (top-level) AND paren close (cfg_attr)
-        while(
-            lex.lookahead(0) != TOK_EOF
-            && lex.lookahead(0) != TOK_SQUARE_CLOSE && lex.lookahead(0) != TOK_PAREN_CLOSE && lex.lookahead(0) != TOK_BRACE_CLOSE
-            && lex.lookahead(0) != TOK_COMMA && lex.lookahead(0) != TOK_SEMICOLON
-            )
-        {
-            tt.push_back(Parse_TT(lex, false));
+        if( in_macro_frag ) {
+            // In macro_rules `:meta`, the value after `=` must not greedily consume
+            // unrelated tokens that follow the meta fragment (e.g. `$feat:meta $f:expr`).
+            switch(lex.lookahead(0)) {
+            case TOK_STRING:
+            case TOK_BYTESTRING:
+            case TOK_CSTRING:
+            case TOK_CHAR:
+            case TOK_INTEGER:
+            case TOK_FLOAT:
+            case TOK_RWORD_TRUE:
+            case TOK_RWORD_FALSE:
+            case TOK_INTERPOLATED_EXPR:
+            case TOK_INTERPOLATED_PATH:
+                tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), lex.getToken()));
+                break;
+            case TOK_DASH:
+                tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), lex.getToken()));
+                if( lex.lookahead(0) == TOK_INTEGER || lex.lookahead(0) == TOK_FLOAT ) {
+                    tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), lex.getToken()));
+                }
+                else {
+                    throw ParseError::Unexpected(lex, lex.getToken(), {TOK_INTEGER, TOK_FLOAT});
+                }
+                break;
+            case TOK_DOUBLE_COLON:
+            case TOK_IDENT:
+            default: {
+                auto next = lex.lookahead(0);
+                if( next == TOK_DOUBLE_COLON || next == TOK_IDENT || Token::type_is_rword(next) ) {
+                    if( lex.lookahead(0) == TOK_DOUBLE_COLON ) {
+                        tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), lex.getToken()));
+                    }
+                    do {
+                        auto seg = lex.getToken();
+                        if( seg.type() != TOK_IDENT && !Token::type_is_rword(seg.type()) ) {
+                            throw ParseError::Unexpected(lex, seg, TOK_IDENT);
+                        }
+                        tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), std::move(seg)));
+                        if( lex.lookahead(0) != TOK_DOUBLE_COLON ) {
+                            break;
+                        }
+                        tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), lex.getToken()));
+                    } while(true);
+                    if( lex.lookahead(0) == TOK_EXCLAM ) {
+                        tt.push_back(TokenTree(lex.get_edition(), lex.get_hygiene(), lex.getToken()));
+                        tt.push_back(Parse_TT(lex, false));
+                    }
+                }
+                else {
+                    throw ParseError::Unexpected(lex, lex.getToken());
+                }
+                } break;
+            }
+        }
+        else {
+            // - Square close (top-level) AND paren close (cfg_attr)
+            while(
+                lex.lookahead(0) != TOK_EOF
+                && lex.lookahead(0) != TOK_SQUARE_CLOSE && lex.lookahead(0) != TOK_PAREN_CLOSE && lex.lookahead(0) != TOK_BRACE_CLOSE
+                && lex.lookahead(0) != TOK_COMMA && lex.lookahead(0) != TOK_SEMICOLON
+                )
+            {
+                tt.push_back(Parse_TT(lex, false));
+            }
         }
         attr_data = TokenTree(lex.get_edition(), lex.get_hygiene(), std::move(tt));
         } break;

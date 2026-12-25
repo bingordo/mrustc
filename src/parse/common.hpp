@@ -46,7 +46,7 @@ extern AST::HigherRankedBounds Parse_HRB(TokenStream& lex);
 extern ::AST::HigherRankedBounds Parse_HRB_Opt(TokenStream& lex);
 extern AST::AttributeList  Parse_ItemAttrs(TokenStream& lex);
 extern void Parse_ParentAttrs(TokenStream& lex, AST::AttributeList& out);
-extern AST::Attribute   Parse_MetaItem(TokenStream& lex);
+extern AST::Attribute   Parse_MetaItem(TokenStream& lex, bool in_macro_frag=false);
 extern ::AST::MacroInvocation Parse_MacroInvocation(ProtoSpan ps, AST::Path path, TokenStream& lex);
 extern TypeRef     Parse_Type(TokenStream& lex, bool allow_trait_list = true);
 enum class AllowOrPattern {
