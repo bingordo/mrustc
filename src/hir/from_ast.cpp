@@ -2826,6 +2826,8 @@ public:
                                 switch(tok.type())
                                 {
                                 case TOK_INTERPOLATED_PATH:
+                                    emit_path(tok.frag_path());
+                                    break;
                                 case TOK_INTERPOLATED_PATTERN:
                                 case TOK_INTERPOLATED_STMT:
                                 case TOK_INTERPOLATED_BLOCK:

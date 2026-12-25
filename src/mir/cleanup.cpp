@@ -421,8 +421,27 @@ namespace {
         throw "";
         }
     TU_ARMA(Pointer, te) {
-        if(lit.get_reloc())
+        if(const auto* data_reloc = lit.get_reloc())
         {
+            if(data_reloc->p)
+            {
+                MonomorphState  ms;
+                auto v = state.m_resolve.get_value(state.sp, *data_reloc->p, ms, /*signature_only*/true);
+                if(v.is_Function())
+                {
+                    auto ptr_val = ::MIR::Constant::make_ItemAddr(box$(params.monomorph_path(state.sp, *data_reloc->p)));
+                    ::HIR::TypeData_FunctionPointer ft;
+                    ft.m_abi = v.as_Function()->m_abi;
+                    ft.is_unsafe = v.as_Function()->m_unsafe;
+                    ft.is_variadic = v.as_Function()->m_variadic;
+                    ft.m_rettype = ms.monomorph_type(state.sp, v.as_Function()->m_return);
+                    for(const auto& a : v.as_Function()->m_args)
+                        ft.m_arg_types.push_back(ms.monomorph_type(state.sp, a.second));
+                    auto fn_ty = ::HIR::TypeRef(::HIR::TypeData::make_Function(mv$(ft)));
+                    auto lval = mutator.in_temporary( mv$(fn_ty), mv$(ptr_val) );
+                    return ::MIR::RValue::make_Cast({ mv$(lval), mv$(ty) });
+                }
+            }
             // Share logic with `Borrow` below, but wrap returned value in a cast op
             auto ty_borrow = ::HIR::TypeRef::new_borrow(te.type, te.inner.clone());
             auto rval = MIR_Cleanup_LiteralToRValue(state, mutator, lit, ty_borrow.clone(), params, mv$(path));
