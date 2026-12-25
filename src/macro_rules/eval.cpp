@@ -1957,12 +1957,23 @@ namespace
             if( lex.next() == TOK_INTERPOLATED_META ) {
                 lex.consume();
             }
-            else if( lex.next() == TOK_IDENT )
+            else if( lex.next() == TOK_IDENT || lex.next() == TOK_DOUBLE_COLON || Token::type_is_rword(lex.next()) )
             {
+                lex.consume_if(TOK_DOUBLE_COLON);
+                if( !(lex.next() == TOK_IDENT || Token::type_is_rword(lex.next())) ) {
+                    return false;
+                }
                 lex.consume();
+                while( lex.consume_if(TOK_DOUBLE_COLON) ) {
+                    if( !(lex.next() == TOK_IDENT || Token::type_is_rword(lex.next())) ) {
+                        return false;
+                    }
+                    lex.consume();
+                }
                 switch(lex.next())
                 {
                 case TOK_PAREN_OPEN:
+                case TOK_SQUARE_OPEN:
                     return consume_tt(lex);
                 case TOK_EQUAL:
                     lex.consume();
