@@ -190,6 +190,10 @@ class PackageRef
     bool m_optional = false;
     bool m_public = false;
     ::std::string   m_path;
+    ::std::string   m_git_url;
+    ::std::string   m_git_branch;
+    ::std::string   m_git_tag;
+    ::std::string   m_git_rev;
 
     // Features requested by this reference
     bool    m_use_default_features = true;
@@ -220,7 +224,7 @@ public:
 
     const bool has_path() const { return m_path != ""; }
     const ::std::string& path() const { return m_path; }
-    const bool has_git() const { return false; }
+    const bool has_git() const { return m_git_url != ""; }
 
     const PackageManifest& get_package() const {
         if(!m_manifest) throw ::std::runtime_error("Manifest not loaded for package " + m_name);

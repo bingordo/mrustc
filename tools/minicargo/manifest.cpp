@@ -1003,13 +1003,23 @@ void PackageRef::fill_from_kv(
         }
         else if( attr == "git" )
         {
-            // Load from git repo.
-            eh.todo("Support git dependencies");
+            assert(key_val.path.size() == base_idx+1);
+            this->m_git_url = key_val.value.as_string();
         }
         else if( attr == "branch" )
         {
-            // Specify git branch
-            eh.todo("Support git dependencies (branch)");
+            assert(key_val.path.size() == base_idx+1);
+            this->m_git_branch = key_val.value.as_string();
+        }
+        else if( attr == "tag" )
+        {
+            assert(key_val.path.size() == base_idx+1);
+            this->m_git_tag = key_val.value.as_string();
+        }
+        else if( attr == "rev" )
+        {
+            assert(key_val.path.size() == base_idx+1);
+            this->m_git_rev = key_val.value.as_string();
         }
         else if( attr == "version" )
         {
@@ -1429,8 +1439,16 @@ std::shared_ptr<PackageManifest> PackageRef::load_manifest_raw(Repository& repo,
     // - Version and repository (check vendored, check cache, download into cache)
     if( this->has_git() )
     {
-        DEBUG("Load dependency " << this->name() << " from git");
-        throw ::std::runtime_error("TODO: PackageRef::load_manifest_raw - Git");
+        DEBUG("Load dependency " << this->name() << " from git (" << m_git_url << ")");
+        auto rv = repo.find(this->name(), this->get_version(), filter_cb);
+        if( rv ) {
+            m_manifest = rv;
+            return rv;
+        }
+        throw ::std::runtime_error(format(
+            "Cannot fetch git dependency '", this->name(), "' from '", m_git_url,
+            "'; vendor it first (e.g. `cargo vendor`) and pass --vendor-dir"
+        ));
     }
 
     if( !this->get_version().m_bounds.empty() )
@@ -1525,6 +1543,9 @@ std::ostream& operator<<(std::ostream& os, const PackageRef& pr)
     }
     if(pr.has_path()) {
         os << " path='" << pr.m_path << "'";
+    }
+    if(pr.has_git()) {
+        os << " git='" << pr.m_git_url << "'";
     }
     os << " }";
     //::std::string   m_name;
