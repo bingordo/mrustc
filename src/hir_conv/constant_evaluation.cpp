@@ -470,6 +470,7 @@ namespace MIR { namespace eval {
             }
         }
 
+        bool has_encoded() const { return m_encoded != nullptr; }
         size_t size() const { return m_encoded ? m_encoded->bytes.size() : 0; }
         const uint8_t* get_bytes(size_t ofs, size_t len, bool check_mask) const override {
             if(m_encoded) {
@@ -1130,6 +1131,11 @@ namespace MIR { namespace eval {
                 }
                 return StaticRefPtr::allocate(std::move(p), &s.m_value_res);
             }
+            else if(ent.is_Constant())
+            {
+                const auto& lit = this->get_const(p, out_ty);
+                return StaticRefPtr::allocate(std::move(p), &lit);
+            }
             else
             {
                 DEBUG(ent.tag_str() << " " << p);
@@ -1250,6 +1256,11 @@ namespace MIR { namespace eval {
                     auto p = val.read_ptr(state);
                     MIR_ASSERT(state, p.first >= EncodedLiteral::PTR_BASE, "Null (<PTR_BASE) pointer deref");
                     MIR_ASSERT(state, p.first % al == 0, "Unaligned pointer deref");
+                    if( const auto* sr = p.second.as_staticref() ) {
+                        if( !sr->has_encoded() ) {
+                            p.second = RelocPtr(get_staticref(sr->path().clone()));
+                        }
+                    }
                     DEBUG("> " << ValueRef(p.second) << " - o=" << (p.first - EncodedLiteral::PTR_BASE) << " sz=" << sz << " " << *typ);
                     // TODO: Determine size using metadata?
                     if(sz == SIZE_MAX) {

@@ -1422,10 +1422,18 @@ void HIR_Expand_StaticBorrowConstants_Expr(const ::HIR::Crate& crate, const ::HI
         }
 
         DEBUG(path << " = ?");
-        auto vi = is_const
-            ? HIR::ValueItem(box$(HIR::Constant { std::move(new_static.m_params), std::move(new_static.m_type), std::move(new_static.m_value) }))
-            : HIR::ValueItem(box$(new_static))
-            ;
+        HIR::ValueItem vi;
+        if( is_const ) {
+            auto c = box$(HIR::Constant { std::move(new_static.m_params), std::move(new_static.m_type), std::move(new_static.m_value) });
+            if( new_static.m_value_generated ) {
+                c->m_value_res = std::move(new_static.m_value_res);
+                c->m_value_state = HIR::Constant::ValueState::Known;
+            }
+            vi = HIR::ValueItem(std::move(c));
+        }
+        else {
+            vi = HIR::ValueItem(box$(new_static));
+        }
         auto boxed = ::HIR::VisEnt< ::HIR::ValueItem> { ::HIR::Publicity::new_none(), std::move(vi) };
         crate.m_new_values.push_back( ::std::make_pair(name, mv$(boxed)) );
         {
