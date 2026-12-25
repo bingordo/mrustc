@@ -606,6 +606,10 @@ void Resolve_Use_Mod(const ::AST::Crate& crate, ::AST::Module& mod, ::AST::Path 
         }
     }
 
+    if( types_only && !rv.type.is_Unbound() ) {
+        return rv;
+    }
+
     for( const auto& imp : mod.m_items )
     {
         if( ! imp->data.is_Use() )
@@ -664,7 +668,7 @@ void Resolve_Use_Mod(const ::AST::Crate& crate, ::AST::Module& mod, ::AST::Path 
                         if( ::std::find(s_use_glob_mod_stack.begin(), s_use_glob_mod_stack.end(), &*e.module_) == s_use_glob_mod_stack.end() )
                         {
                             s_use_glob_mod_stack.push_back( &*e.module_ );
-                            rv.merge_from( Resolve_Use_GetBinding_Mod(span, crate, mod.path(), *e.module_, des_item_name, {}) );
+                            rv.merge_from( Resolve_Use_GetBinding_Mod(span, crate, mod.path(), *e.module_, des_item_name, {}, types_only) );
                             s_use_glob_mod_stack.pop_back();
                         }
                         else
@@ -718,6 +722,9 @@ void Resolve_Use_Mod(const ::AST::Crate& crate, ::AST::Module& mod, ::AST::Path 
                 default:
                     BUG(sp2, "Wildcard import expanded to an invalid item class - " << bindings->type.binding.tag_str());
                     break;
+                }
+                if( types_only && !rv.type.is_Unbound() ) {
+                    return rv;
                 }
             }
         }
