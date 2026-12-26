@@ -2451,6 +2451,9 @@ void Context::add_binding_inner(const Span& sp, const ::HIR::PatternBinding& pb,
 }
 
 // NOTE: Mutates the pattern to add ivars to contained paths
+namespace {
+    bool check_ivar_poss__fails_bounds(const Span& sp, Context& context, const ::HIR::TypeRef& ty_l, const ::HIR::TypeRef& new_ty);
+}
 void Context::handle_pattern(const Span& sp, ::HIR::Pattern& pat, const ::HIR::TypeRef& type, bool is_irrefutable/*=false*/)
 {
     TRACE_FUNCTION_F("pat = " << pat << ", type = " << type);
@@ -2806,6 +2809,11 @@ void Context::handle_pattern(const Span& sp, ::HIR::Pattern& pat, const ::HIR::T
                             const auto& possible_type = *possible_type_p;
                             if( is_fallback )
                             {
+                                if( ty_p->data().is_Infer() && check_ivar_poss__fails_bounds(sp, context, *ty_p, possible_type) )
+                                {
+                                    DEBUG("Fallback equate skipped (fails bounds): " << *ty_p << " <- " << possible_type);
+                                    return false;
+                                }
                                 DEBUG("Fallback equate " << possible_type);
                                 context.equate_types(sp, *ty_p, possible_type);
                             }
@@ -7707,6 +7715,13 @@ namespace
                     break;
                 case IvarPossFallbackType::FinalOption:
                     active = true;
+                    if( !ivar_ent.bounded.empty() && ivar_ent.bounds_include_self && !context.link_coerce.empty() )
+                    {
+                        bool has_infer = visit_ty_with(*possible_tys[0].ty, [](const auto& t) { return t.data().is_Infer(); });
+                        if( has_infer ) {
+                            active = false;
+                        }
+                    }
                     break;
                 }
                 if(active)
@@ -7762,7 +7777,11 @@ namespace
             }
 
             // If only one bound meets the possible set, use it
-            if( ! possible_tys.empty() && (!ivar_ent.bounds_include_self || fallback_ty == IvarPossFallbackType::FinalOption) )
+            bool defer_final_self_bound = (fallback_ty == IvarPossFallbackType::FinalOption && ivar_ent.bounds_include_self && !context.link_coerce.empty()
+                && ::std::any_of(ivar_ent.bounded.begin(), ivar_ent.bounded.end(), [](const auto& b) {
+                    return visit_ty_with(b, [](const auto& t) { return t.data().is_Infer(); });
+                }));
+            if( ! possible_tys.empty() && !defer_final_self_bound && (!ivar_ent.bounds_include_self || fallback_ty == IvarPossFallbackType::FinalOption) )
             {
                 DEBUG("Checking bounded [" << ivar_ent.bounded << "]");
                 ::std::vector<const ::HIR::TypeRef*>    feasable_bounds;
