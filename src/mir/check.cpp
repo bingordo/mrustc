@@ -6,6 +6,7 @@
  * - MIR Correctness validation
  */
 #include <algorithm>
+#include <queue>
 #include "main_bindings.hpp"
 #include "mir.hpp"
 #include <hir/visitor.hpp>
@@ -274,6 +275,20 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
                 return rv;
             }
         }
+        bool merge_from(unsigned bb_idx, ValStates& other, bool can_move)
+        {
+            DEBUG("bb" << bb_idx << " this=" << FMT_CB(ss,this->fmt(ss);) << ", other=" << FMT_CB(ss,other.fmt(ss);));
+            if( this->empty() )
+            {
+                *this = can_move ? mv$(other) : ValStates(other);
+                return true;
+            }
+            bool rv = false;
+            rv |= ValStates::merge_state_from(this->ret_state, other.ret_state);
+            rv |= ValStates::merge_lists_from(this->args  , other.args  );
+            rv |= ValStates::merge_lists_from(this->locals, other.locals);
+            return rv;
+        }
 
         void mark_validity(const ::MIR::TypeResolve& state, const ::MIR::LValue& lv, bool is_valid)
         {
@@ -361,6 +376,49 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
             }
             return rv;
         }
+        static bool merge_state_from(State& a, State b)
+        {
+            if( a != b && a != State::Either )
+            {
+                a = State::Either;
+                return true;
+            }
+            return false;
+        }
+        static bool merge_lists_from(StateVec& a, const StateVec& b)
+        {
+            bool rv = false;
+            assert( a.size() == b.size() );
+            size_t i = 0;
+            const size_t n = a.v.size();
+            for(; i + 8 <= n; i += 8)
+            {
+                uint64_t x, y;
+                ::std::memcpy(&x, a.v.data() + i, sizeof(x));
+                ::std::memcpy(&y, b.v.data() + i, sizeof(y));
+                if(x == y) continue;
+                const uint64_t diff = x ^ y;
+                const uint64_t lanes = (diff | (diff >> 1)) & 0x5555555555555555ULL;
+                const uint64_t merged = (x & ~(lanes * 3)) | lanes;
+                if( merged != x ) {
+                    ::std::memcpy(a.v.data() + i, &merged, sizeof(merged));
+                    rv = true;
+                }
+            }
+            for(; i < n; i++)
+            {
+                const uint8_t x = a.v[i], y = b.v[i];
+                if(x == y) continue;
+                const unsigned diff = x ^ y;
+                const unsigned lanes = (diff | (diff >> 1)) & 0x55;
+                const uint8_t merged = (x & ~(lanes * 3)) | lanes;
+                if( merged != x ) {
+                    a.v[i] = merged;
+                    rv = true;
+                }
+            }
+            return rv;
+        }
         static bool merge_lists(StateVec& a, StateVec& b)
         {
             bool rv = false;
@@ -394,29 +452,84 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
         ::std::reverse(result.begin(), result.end());
         return result;
     };
+    // Compute iterative reverse post-order (RPO) numbering so forward dataflow
+    // visits DAG join blocks once instead of repeatedly re-propagating.
+    ::std::vector<unsigned int> rpo(fcn.blocks.size(), static_cast<unsigned int>(fcn.blocks.size()));
+    {
+        ::std::vector<unsigned int> postorder;
+        postorder.reserve(fcn.blocks.size());
+        ::std::vector<uint8_t> visited(fcn.blocks.size(), 0);
+        ::std::vector<::std::pair<unsigned int, bool>> dfs;
+        dfs.reserve(fcn.blocks.size());
+        if( !fcn.blocks.empty() ) {
+            dfs.push_back({0, false});
+        }
+        auto push_succ = [&](unsigned int tgt) {
+            if( tgt < fcn.blocks.size() && !visited[tgt] ) {
+                dfs.push_back({tgt, false});
+            }
+        };
+        while( !dfs.empty() ) {
+            auto& top = dfs.back();
+            unsigned int bb = top.first;
+            if( top.second ) {
+                dfs.pop_back();
+                postorder.push_back(bb);
+                continue;
+            }
+            if( visited[bb] ) {
+                dfs.pop_back();
+                continue;
+            }
+            visited[bb] = 1;
+            top.second = true;
+            const auto& term = fcn.blocks[bb].terminator;
+            TU_MATCH_HDRA( (term), { )
+            TU_ARMA(Incomplete, e) {}
+            TU_ARMA(Return, e) {}
+            TU_ARMA(Diverge, e) {}
+            TU_ARMA(Panic, e) {}
+            TU_ARMA(Goto, e) { push_succ(e); }
+            TU_ARMA(If, e) { push_succ(e.bb_false); push_succ(e.bb_true); }
+            TU_ARMA(Switch, e) {
+                for(auto it = e.targets.rbegin(); it != e.targets.rend(); ++it)
+                    push_succ(*it);
+            }
+            TU_ARMA(SwitchValue, e) {
+                push_succ(e.def_target);
+                for(auto it = e.targets.rbegin(); it != e.targets.rend(); ++it)
+                    push_succ(*it);
+            }
+            TU_ARMA(Call, e) {
+                push_succ(e.panic_block);
+                push_succ(e.ret_block);
+            }
+            }
+        }
+        for(size_t i = 0; i < postorder.size(); i++) {
+            rpo[postorder[postorder.size() - 1 - i]] = static_cast<unsigned int>(i);
+        }
+    }
     struct ToVisit {
+        unsigned int rpo_idx;
         unsigned int bb;
         size_t path;
-        ValStates   state;
+        bool operator>(const ToVisit& x) const { return rpo_idx > x.rpo_idx; }
     };
-    // TODO: Remove this? The path is useful, but the cloned states are really expensive
-    // - Option: Keep the paths, but only ever use the pre-set entry state?
-    ::std::vector<ToVisit> to_visit_blocks;
-    ::std::vector<::std::vector<size_t>> pending_by_block(fcn.blocks.size());
+    ::std::priority_queue<ToVisit, ::std::vector<ToVisit>, ::std::greater<ToVisit>> to_visit_blocks;
+    ::std::vector<uint8_t> in_queue(fcn.blocks.size(), 0);
 
     // TODO: Check that all used locals are also set (anywhere at all)
 
     auto add_to_visit = [&](unsigned int idx, size_t src_path, ValStates& vs, bool can_move) {
-        for(size_t pos : pending_by_block.at(idx))
-            if( to_visit_blocks[pos].state == vs)
-                return ;
-        if( block_start_states.at(idx) == vs )
+        if( !block_start_states.at(idx).merge_from(idx, vs, can_move) )
+            return ;
+        if( in_queue.at(idx) )
             return ;
         const size_t path = paths.size();
         paths.push_back(PathNode{src_path, idx});
-        // TODO: Update the target block, and only visit if we've induced a change
-        pending_by_block.at(idx).push_back(to_visit_blocks.size());
-        to_visit_blocks.push_back( ToVisit { idx, path, (can_move ? mv$(vs) : ValStates(vs)) } );
+        in_queue.at(idx) = 1;
+        to_visit_blocks.push( ToVisit { rpo[idx], idx, path } );
         };
     auto add_to_visit_move = [&](unsigned int idx, size_t src_path, ValStates vs) {
         add_to_visit(idx, src_path, vs, true);
@@ -425,23 +538,15 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
         add_to_visit(idx, src_path, vs, false);
         };
     add_to_visit_move( 0, no_path, ValStates { state.m_args.size(), fcn.locals.size() } );
-    while( to_visit_blocks.size() > 0 )
+    while( !to_visit_blocks.empty() )
     {
-        auto block = to_visit_blocks.back().bb;
-        auto path = to_visit_blocks.back().path;
-        auto val_state = mv$( to_visit_blocks.back().state );
-        assert(!pending_by_block.at(block).empty());
-        assert(pending_by_block.at(block).back() == to_visit_blocks.size() - 1);
-        pending_by_block.at(block).pop_back();
-        to_visit_blocks.pop_back();
+        auto block = to_visit_blocks.top().bb;
+        auto path = to_visit_blocks.top().path;
+        to_visit_blocks.pop();
+        in_queue.at(block) = 0;
         assert(block < fcn.blocks.size());
 
-        // 1. Apply current state to `block_start_states` (merging if needed)
-        // - If no change happened, skip.
-        if( ! block_start_states.at(block).merge(block, val_state) ) {
-            DEBUG("BB" << block << " via [" << format_path(path) << "] nochange " << FMT_CB(ss,val_state.fmt(ss);));
-            continue ;
-        }
+        ValStates val_state(block_start_states.at(block));
         ASSERT_BUG(Span(), val_state.locals.size() == fcn.locals.size(), "");
         DEBUG("BB" << block << " via [" << format_path(path) << "] " << FMT_CB(ss,val_state.fmt(ss);));
 
@@ -595,22 +700,8 @@ void MIR_Validate_ValState(::MIR::TypeResolve& state, const ::MIR::Function& fcn
         TU_ARMA(Return, e) {
             // Check if the return value has been set
             val_state.ensure_valid( state, ::MIR::LValue::new_Return() );
-            // Ensure that no other non-Copy values are valid
-            for(unsigned int i = 0; i < val_state.locals.size(); i ++)
-            {
-                if( val_state.locals[i] == ValStates::State::Invalid )
-                {
-                }
-                else if( state.m_resolve.type_is_copy(state.sp, fcn.locals[i]) )
-                {
-                }
-                else
-                {
-                    // TODO: Error, becuase this has just been leaked
-                    // Can't error, as this doesn't know if the value has been partially moved out of (as this code doesn't track that detailed)
-                    //MIR_BUG(state, "Value _" << i << ": " << fcn.locals[i] << " still valid?");
-                }
-            }
+            // NOTE: Leak checking of still-valid non-Copy locals was a no-op TODO
+            // (cannot be checked accurately without partial-move tracking).
             }
         TU_ARMA(Diverge, e) {
             // TODO: Ensure that cleanup has been performed.
