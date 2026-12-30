@@ -884,10 +884,10 @@ namespace {
                         start_gpath.m_params.m_types.push_back( main_fcn.m_return.clone() );
                     }
                     m_of << "\treturn " << Trans_Mangle( start_gpath ) << "("
-                            << Trans_Mangle( ::HIR::GenericPath(main_path) ) << ", argc, (uint8_t**)argv"
+                            << Trans_Mangle( ::HIR::GenericPath(main_path) ) << ", (intptr_t)argc, (uint8_t**)argv"
                             ;
                     if( TARGETVER_LEAST_1_74 ) {
-                        m_of << ", 0";  // `sigpipe` setting
+                        m_of << ", (uint8_t)0";  // `sigpipe` setting
                         // 0: Default, 1: Inherit, 2: SIG_IGN, 3: SIG_DFL
                     }
                     m_of << ");\n";
@@ -930,7 +930,7 @@ namespace {
                                     out.push_back("uintptr_t");
                                     break;
                                 case AllocatorDataTy::Ptr:    // *mut u8
-                                    out.push_back("int8_t*");
+                                    out.push_back("uint8_t*");
                                     break;
                                 case AllocatorDataTy::Usize:
                                     out.push_back("uintptr_t");
@@ -943,7 +943,7 @@ namespace {
                                 case AllocatorDataTy::Unit:
                                     return "void";
                                 case AllocatorDataTy::ResultPtr:  // (..., *mut i8) + *mut u8
-                                    return "int8_t*";
+                                    return "uint8_t*";
                                 // - Args
                                 case AllocatorDataTy::Layout: // usize, usize
                                 case AllocatorDataTy::Ptr:    // *mut u8
@@ -985,7 +985,7 @@ namespace {
 
                     if( TARGETVER_LEAST_1_90 )
                     {
-                        m_of << "void __rust_no_alloc_shim_is_unstable_v2() {}\n";
+                        m_of << "void __rust_no_alloc_shim_is_unstable_v2(void) {}\n";
                     }
 
                     if( TARGETVER_LEAST_1_54 )
@@ -1000,29 +1000,29 @@ namespace {
                         auto layout_path = ::HIR::SimplePath("core", {"alloc", "Layout"});
                         if(oom_method != HIR::SimplePath()) {
                             m_of << "struct s_" << Trans_Mangle(layout_path) << "_A { uintptr_t a, b; };\n";
-                            m_of << "void oom_impl(struct s_" << Trans_Mangle(layout_path) << "_A l) {"
-                                << " extern void " << Trans_Mangle(oom_method) << "(struct s_" << Trans_Mangle(layout_path) << "_A l);"
-                                << " " << Trans_Mangle(oom_method) << "(l);"
+                            m_of << "tBANG oom_impl(struct s_" << Trans_Mangle(layout_path) << "_A l) {"
+                                << " extern tBANG " << Trans_Mangle(oom_method) << "(struct s_" << Trans_Mangle(layout_path) << "_A l);"
+                                << " return " << Trans_Mangle(oom_method) << "(l);"
                                 << " }\n"
                                 ;
                         }
 
                         if( TARGETVER_LEAST_1_90 ) {
                             // Force abort on alloc error, rustc uses `-Zoom={panic,abort}` to select this
-                            m_of << "uint8_t __rust_alloc_error_handler_should_panic_v2() { return 0; }";
+                            m_of << "uint8_t __rust_alloc_error_handler_should_panic_v2(void) { return 0; }\n";
                         }
-                        m_of << "void __rust_alloc_error_handler(uintptr_t s, uintptr_t a) {\n";
+                        m_of << "tBANG __rust_alloc_error_handler(uintptr_t s, uintptr_t a) {\n";
                         if(oom_method == HIR::SimplePath()) {
-                            m_of << "\tvoid __rdl_oom(uintptr_t, uintptr_t);\n";
-                            m_of << "\t__rdl_oom(s,a);\n";
+                            m_of << "\textern tBANG __rdl_oom(uintptr_t, uintptr_t);\n";
+                            m_of << "\treturn __rdl_oom(s,a);\n";
                         }
                         else if( TARGETVER_LEAST_1_74 ) {
                             m_of << "\tstruct s_" << Trans_Mangle(layout_path) << "_A v = { s, a };\n";
-                            m_of << "\toom_impl(v);\n";
+                            m_of << "\treturn oom_impl(v);\n";
                         }
                         else {
-                            m_of << "\tvoid __rg_oom(uintptr_t, uintptr_t);\n";
-                            m_of << "\t__rg_oom(s,a);\n";
+                            m_of << "\textern tBANG __rg_oom(uintptr_t, uintptr_t);\n";
+                            m_of << "\treturn __rg_oom(s,a);\n";
                         }
                         m_of << "}\n";
                     }
@@ -1047,11 +1047,32 @@ namespace {
                 if(TARGETVER_LEAST_1_29)
                 {
                     // Bind `panic_impl` lang item to the item tagged with `panic_implementation`
-                    m_of << "uint32_t panic_impl(uintptr_t payload) {";
                     const auto& panic_impl_path = m_crate.get_lang_item_path(Span(), "mrustc-panic_implementation");
-                    m_of << "extern uint32_t " << Trans_Mangle(panic_impl_path) << "(uintptr_t payload);";
-                    m_of << "return " << Trans_Mangle(panic_impl_path) << "(payload);";
-                    m_of << "}\n";
+                    const auto& panic_impl_fcn = m_crate.get_function_by_path(sp, panic_impl_path);
+                    if( panic_impl_fcn.m_args.size() == 1 )
+                    {
+                        const auto& arg_ty = panic_impl_fcn.m_args[0].second;
+                        if( arg_ty.data().is_Borrow() && arg_ty.data().as_Borrow().inner.data().is_Path() )
+                        {
+                            const auto& inner_path = arg_ty.data().as_Borrow().inner.data().as_Path();
+                            if( inner_path.binding.is_Struct() )
+                            {
+                                m_of << "struct s_" << Trans_Mangle(inner_path.path) << ";\n";
+                            }
+                        }
+                        m_of << "tBANG panic_impl(";
+                        emit_ctype(arg_ty, FMT_CB(os, os << "payload";));
+                        m_of << ") { extern tBANG " << Trans_Mangle(panic_impl_path) << "(";
+                        emit_ctype(arg_ty, FMT_CB(os, os << "payload";));
+                        m_of << "); return " << Trans_Mangle(panic_impl_path) << "(payload); }\n";
+                    }
+                    else
+                    {
+                        m_of << "tBANG panic_impl(uintptr_t payload) {";
+                        m_of << "extern tBANG " << Trans_Mangle(panic_impl_path) << "(uintptr_t payload);";
+                        m_of << "return " << Trans_Mangle(panic_impl_path) << "(payload);";
+                        m_of << "}\n";
+                    }
                 }
             }
 
