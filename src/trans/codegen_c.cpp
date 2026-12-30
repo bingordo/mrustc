@@ -5111,9 +5111,9 @@ namespace {
                     m_of << "\\\"";
                 else if (*it == '\\')
                     m_of << "\\\\";
-                else if (*it == '/' && *(it + 1) == '/')
+                else if (*it == '/' && it + 1 != e.tpl.end() && *(it + 1) == '/')
                 {
-                    while (it != e.tpl.end() || *it == '\n')
+                    while (it != e.tpl.end() && *it != '\n')
                         ++it;
                     --it;
                 }
@@ -5121,6 +5121,12 @@ namespace {
                     m_of << "%";
                 else if (*it == '%' && !isdigit(*(it + 1)))
                     m_of << "%%";
+                else if (*it == '$' && it + 1 != e.tpl.end() && *(it + 1) == '$')
+                {
+                    if (!is_intel)
+                        m_of << "$";
+                    ++it;
+                }
                 else if (*it == '$' && isdigit(*(it + 1)) && *(it + 2) != 'x')
                     m_of << "%";
                 // Hack for `${0:b}` seen with `setc`, just emit as `%0`
