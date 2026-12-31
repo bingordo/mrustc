@@ -1035,9 +1035,9 @@ namespace {
                         //auto oom_method = ::HIR::SimplePath("std", {"alloc", "rust_oom"});
                         auto oom_method = m_crate.get_lang_item_path(Span(), "mrustc-alloc_error_handler");
                         m_of << "struct s_" << Trans_Mangle(layout_path) << "_A { uintptr_t a, b; };\n";
-                        m_of << "void oom_impl(struct s_" << Trans_Mangle(layout_path) << "_A l) {"
-                            << " extern void " << Trans_Mangle(oom_method) << "(struct s_" << Trans_Mangle(layout_path) << "_A l);"
-                            << " " << Trans_Mangle(oom_method) << "(l);"
+                        m_of << "tBANG oom_impl(struct s_" << Trans_Mangle(layout_path) << "_A l) {"
+                            << " extern tBANG " << Trans_Mangle(oom_method) << "(struct s_" << Trans_Mangle(layout_path) << "_A l);"
+                            << " return " << Trans_Mangle(oom_method) << "(l);"
                             << " }\n"
                             ;
                     }
